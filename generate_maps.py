@@ -201,6 +201,30 @@ def safe_filename(layer_id):
     return re.sub(r"[^A-Za-z0-9._-]+", "_", layer_id).strip("_") or "layer"
 
 
+# Spatial map-sheet suffix (e.g. _k3, _kl2, _vw3, _n6) and per-scale suffix
+# (e.g. _5k .. _8m). Both are pieces/levels of one logical layer.
+SHEET_RE = re.compile(r"_[k-x]{1,2}\d$")
+SCALE_RE = re.compile(r"_(?:5k|10k|20k|40k|80k|160k|320k|800k|2m|4m|8m)$")
+
+
+def select_logical(layers):
+    """Keep one entry per logical layer, dropping spatial-sheet and per-scale
+    fragments. A `_geotiff` layer is kept only when no bare composite of the
+    same base exists (it's then the sole whole-coverage version)."""
+    present = {l["id"] for l in layers}
+    kept = []
+    for l in layers:
+        name = l["id"].split(":", 1)[1] if ":" in l["id"] else l["id"]
+        if SHEET_RE.search(name) or SCALE_RE.search(name):
+            continue
+        if name.endswith("_geotiff"):
+            base = l["id"][: -len("_geotiff")]
+            if base in present:      # bare composite exists -> prefer it
+                continue
+        kept.append(l)
+    return kept
+
+
 def build_tile_url(base_url, layer_id, matrix_set, prefix, style, fmt):
     return (
         base_url.rstrip("/")
@@ -223,6 +247,9 @@ def main():
     ap.add_argument("--matrixset", help="force this tile-matrix set")
     ap.add_argument("--format", dest="fmt", help="force this tile format")
     ap.add_argument("--layers", help="comma-separated subset of layer ids")
+    ap.add_argument("--logical", action="store_true",
+                    help="keep one file per logical layer: drop spatial-sheet "
+                         "(_k3, _kl2, ...) and per-scale (_5k .. _8m) fragments")
     ap.add_argument("--list", action="store_true",
                     help="list discovered layers and exit")
     ap.add_argument("--max-zoom", type=int, default=20,
@@ -245,6 +272,11 @@ def main():
     layers, sets = parse_layers(xml_bytes)
     if not layers:
         raise SystemExit("No layers found in capabilities.")
+
+    if args.logical:
+        before = len(layers)
+        layers = select_logical(layers)
+        log(f"--logical: {before} -> {len(layers)} logical layers")
 
     wanted = None
     if args.layers:
@@ -281,9 +313,16 @@ def main():
         url = build_tile_url(
             args.base_url, l["id"], matrix_set, setinfo["prefix"], l["style"], fmt
         )
+        # Display name: prefer a human Title; otherwise clean up the identifier
+        # (drop workspace prefix and the _geotiff export suffix).
+        display = l["title"]
+        if not display or display == l["id"] or ":" in display:
+            display = l["id"].split(":", 1)[-1]
+            if display.endswith("_geotiff"):
+                display = display[: -len("_geotiff")]
         xml = TEMPLATE.format(
             id=safe_filename(l["id"]),
-            name=l["title"],
+            name=display,
             url=url,
             min_zoom=min_zoom,
             max_zoom=max_zoom,

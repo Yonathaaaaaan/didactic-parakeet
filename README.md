@@ -29,21 +29,36 @@ http://satokausi-geo.tacitspace.com:8080/geoserver/gwc/service/wmts
 
 ## What's in `maps/`
 
-`maps/` already contains **one AlpineQuest map file per layer — 303 in total**,
-generated from the GeoServer's WMTS `GetCapabilities`. They are the
-`marjakartta:*` layers (Finnish berry/mushroom map: *mustikka*=blueberry,
-*puolukka*=lingonberry, *vadelma*=raspberry, *lakka*=cloudberry,
-*kantarelli*=chanterelle, *suppilo*/*manherkku*/*kuuherkku*=mushrooms,
-*tausta\_\**=MML background maps, *maasto\**=terrain composites). Each file:
+`maps/` contains **one AlpineQuest map file per _logical_ layer — 23 in total**.
 
-- uses the GWC WMTS `GetTile` endpoint with the `EPSG:900913` grid (or
-  `WebMercatorQuad` for the 11 `tausta_*` backgrounds — both Web Mercator),
-- carries the layer's advertised default style and zoom range.
+The GeoServer advertises 303 WMTS layers, but most are not separate maps — they
+are pieces of a logical layer, split two different ways:
 
-Most `marjakartta:<name>_<code>` files (e.g. `_n3`, `_p5`) are per-map-sheet
-tiles of a larger dataset; the short names (`vadelma`, `kantarelli`,
-`taustakartta`, `maastojamarja`, …) are the full composite layers you probably
-want first. Copy only the ones you need — 303 entries is a lot for one device.
+- **Per-scale levels** — `tausta_5k, tausta_10k … tausta_8m` (11 layers) are
+  scale bands (1:5 000 … 1:8 000 000) of one background map. The server also
+  publishes the merged **`taustakartta`**, which serves the right level at each
+  zoom automatically — so you use that one, not the 11 pieces.
+- **Spatial map-sheets** — `mustikka_k3, _k4, _kl2 …` are geographic tiles
+  (different bounding boxes) of one berry layer. The whole layer is published
+  as a single composite (`mustikka`, `vadelma`, …) that GeoServer tiles for
+  you server-side.
+
+So the generator's `--logical` mode keeps only the whole layers and drops the
+285 fragments. The 23 kept are the `marjakartta:*` maps (Finnish berry/mushroom
+map): berry/fungus overlays (*mustikka*=blueberry, *puolukka*=lingonberry,
+*vadelma*=raspberry, *lakka*=cloudberry, *kantarelli*=chanterelle, *suppilo*,
+*manherkku*, *kuuherkku*, *mantytatti*, *kuusitatti*), the MML **`taustakartta`**
+background and **`Maastokartta`** terrain, plus pre-combined
+`tausta ja <berry>` (background+berry) and `maasto ja <berry>` (terrain+berry)
+maps. Five berries (mustikka, puolukka, suppilo, manherkku, kuuherkku) have no
+bare composite, so their full-coverage `_geotiff` export is used instead.
+
+Each file uses the GWC WMTS `GetTile` endpoint on the `EPSG:900913` grid
+(`WebMercatorQuad` where that's all a layer offers — both are Web Mercator) and
+carries the layer's default style.
+
+To get one file for **every** raw layer instead (all 303), drop `--logical`
+when regenerating.
 
 ## Regenerating the map files
 
@@ -53,8 +68,10 @@ environment (some networks block port 8080), so this is a local step:
 ```bash
 python3 generate_maps.py \
     --base-url http://satokausi-geo.tacitspace.com:8080/geoserver \
-    --outdir maps
+    --outdir maps --logical
 ```
+
+(Drop `--logical` to emit one file per raw layer — all 303.)
 
 This fetches the WMTS `GetCapabilities`, reads every layer, and writes
 `maps/<layer>.xml` — one AlpineQuest online-map file each.

@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <maps version="2">
     <online id="marjakartta_taustakartta">
-        <name>marjakartta:taustakartta</name>
+        <name>taustakartta</name>
         <uri><![CDATA[http://satokausi-geo.tacitspace.com:8080/geoserver/gwc/service/wmts?SERVICE=WMTS&REQUEST=GetTile&VERSION=1.0.0&LAYER=marjakartta:taustakartta&STYLE=&TILEMATRIXSET=EPSG:900913&TILEMATRIX=EPSG:900913:{$z}&TILEROW={$y}&TILECOL={$x}&FORMAT=image/png]]></uri>
         <tile-size>256</tile-size>
         <projection>3857</projection>
