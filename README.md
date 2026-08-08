@@ -27,10 +27,28 @@ http://satokausi-geo.tacitspace.com:8080/geoserver/gwc/service/wmts
     &FORMAT=image/png
 ```
 
-## Generate one map file per layer
+## What's in `maps/`
 
-The GeoServer is not reachable from every environment (some networks block
-port 8080), so generation is a local step:
+`maps/` already contains **one AlpineQuest map file per layer — 303 in total**,
+generated from the GeoServer's WMTS `GetCapabilities`. They are the
+`marjakartta:*` layers (Finnish berry/mushroom map: *mustikka*=blueberry,
+*puolukka*=lingonberry, *vadelma*=raspberry, *lakka*=cloudberry,
+*kantarelli*=chanterelle, *suppilo*/*manherkku*/*kuuherkku*=mushrooms,
+*tausta\_\**=MML background maps, *maasto\**=terrain composites). Each file:
+
+- uses the GWC WMTS `GetTile` endpoint with the `EPSG:900913` grid (or
+  `WebMercatorQuad` for the 11 `tausta_*` backgrounds — both Web Mercator),
+- carries the layer's advertised default style and zoom range.
+
+Most `marjakartta:<name>_<code>` files (e.g. `_n3`, `_p5`) are per-map-sheet
+tiles of a larger dataset; the short names (`vadelma`, `kantarelli`,
+`taustakartta`, `maastojamarja`, …) are the full composite layers you probably
+want first. Copy only the ones you need — 303 entries is a lot for one device.
+
+## Regenerating the map files
+
+If the layers change, regenerate. The GeoServer isn't reachable from every
+environment (some networks block port 8080), so this is a local step:
 
 ```bash
 python3 generate_maps.py \

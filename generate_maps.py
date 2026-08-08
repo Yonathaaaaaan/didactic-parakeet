@@ -42,8 +42,9 @@ TEMPLATE = """<?xml version="1.0" encoding="UTF-8"?>
 </maps>
 """
 
-# Preferred Web-Mercator tile-matrix sets, in order (XYZ-compatible).
-MERCATOR_SETS = ["EPSG:900913", "EPSG:3857"]
+# Preferred Web-Mercator tile-matrix sets, in order (all XYZ-compatible:
+# top-left origin, 256px, standard slippy zoom). AlpineQuest {$z} == matrix level.
+MERCATOR_SETS = ["EPSG:900913", "EPSG:3857", "WebMercatorQuad"]
 
 
 def log(*a):
@@ -78,8 +79,18 @@ def fetch_capabilities(base_url):
         return r.read()
 
 
+def matrix_prefix(level_id):
+    """'EPSG:900913:0' -> 'EPSG:900913:' ; '0' -> '' (WebMercatorQuad style)."""
+    return re.sub(r"\d+$", "", level_id)
+
+
 def parse_layers(xml_bytes):
-    """Return a list of dicts: {id, title, formats, matrix_sets, matrix_levels}."""
+    """Return (layers, sets).
+
+    layers: list of {id, title, formats, style, matrix_sets, limits}
+        limits: {set_id: (min_level, max_level)} from TileMatrixSetLimits (may be {})
+    sets:   {set_id: {"prefix": str, "levels": [int, ...]}}
+    """
     root = ET.fromstring(xml_bytes)
     contents = None
     for e in root.iter():
@@ -91,14 +102,23 @@ def parse_layers(xml_bytes):
             "No <Contents> found — is this a WMTS GetCapabilities document?"
         )
 
-    # Map tile-matrix-set id -> number of matrices (zoom levels).
-    set_levels = {}
+    # Tile-matrix sets: derive the level-id prefix and the numeric level list.
+    sets = {}
     for tms in find_all(contents, "TileMatrixSet"):
         ident = child(tms, "Identifier")
         if ident is None or not ident.text:
             continue
-        n = len(find_all(tms, "TileMatrix"))
-        set_levels[ident.text.strip()] = n
+        levels, prefix = [], ""
+        for tm in find_all(tms, "TileMatrix"):
+            tm_id = child(tm, "Identifier")
+            if tm_id is None or not tm_id.text:
+                continue
+            tid = tm_id.text.strip()
+            prefix = matrix_prefix(tid)
+            m = re.search(r"\d+$", tid)
+            if m:
+                levels.append(int(m.group()))
+        sets[ident.text.strip()] = {"prefix": prefix, "levels": sorted(levels)}
 
     layers = []
     for layer in list(contents):
@@ -109,21 +129,49 @@ def parse_layers(xml_bytes):
             continue
         title = child(layer, "Title")
         formats = [f.text.strip() for f in find_all(layer, "Format") if f.text]
-        matrix_sets = []
+
+        # Default style identifier (fall back to first, then empty).
+        style = ""
+        style_els = find_all(layer, "Style")
+        for s in style_els:
+            sid = child(s, "Identifier")
+            if s.get("isDefault") in ("true", "1") and sid is not None and sid.text:
+                style = sid.text.strip()
+                break
+        if not style and style_els:
+            sid = child(style_els[0], "Identifier")
+            if sid is not None and sid.text:
+                style = sid.text.strip()
+
+        matrix_sets, limits = [], {}
         for link in find_all(layer, "TileMatrixSetLink"):
             ms = child(link, "TileMatrixSet")
-            if ms is not None and ms.text:
-                matrix_sets.append(ms.text.strip())
+            if ms is None or not ms.text:
+                continue
+            set_id = ms.text.strip()
+            matrix_sets.append(set_id)
+            lvls = []
+            for lim in find_all(link, "TileMatrixLimits"):
+                tm = child(lim, "TileMatrix")
+                if tm is not None and tm.text:
+                    m = re.search(r"\d+$", tm.text.strip())
+                    if m:
+                        lvls.append(int(m.group()))
+            if lvls:
+                limits[set_id] = (min(lvls), max(lvls))
+
         layers.append(
             {
                 "id": ident.text.strip(),
                 "title": (title.text.strip() if title is not None and title.text
                           else ident.text.strip()),
                 "formats": formats,
+                "style": style,
                 "matrix_sets": matrix_sets,
+                "limits": limits,
             }
         )
-    return layers, set_levels
+    return layers, sets
 
 
 def pick_matrix_set(available, preferred):
@@ -153,13 +201,13 @@ def safe_filename(layer_id):
     return re.sub(r"[^A-Za-z0-9._-]+", "_", layer_id).strip("_") or "layer"
 
 
-def build_tile_url(base_url, layer_id, matrix_set, fmt):
+def build_tile_url(base_url, layer_id, matrix_set, prefix, style, fmt):
     return (
         base_url.rstrip("/")
         + "/gwc/service/wmts?SERVICE=WMTS&REQUEST=GetTile&VERSION=1.0.0"
-        + f"&LAYER={layer_id}&STYLE="
+        + f"&LAYER={layer_id}&STYLE={style}"
         + f"&TILEMATRIXSET={matrix_set}"
-        + f"&TILEMATRIX={matrix_set}:{{$z}}&TILEROW={{$y}}&TILECOL={{$x}}"
+        + f"&TILEMATRIX={prefix}{{$z}}&TILEROW={{$y}}&TILECOL={{$x}}"
         + f"&FORMAT={fmt}"
     )
 
@@ -194,7 +242,7 @@ def main():
                 "URL in a browser, save the XML, and pass --capabilities file.xml"
             )
 
-    layers, set_levels = parse_layers(xml_bytes)
+    layers, sets = parse_layers(xml_bytes)
     if not layers:
         raise SystemExit("No layers found in capabilities.")
 
@@ -217,21 +265,34 @@ def main():
             log(f"  skip {l['id']}: no tile-matrix set")
             continue
         fmt = pick_format(l["formats"], args.fmt)
-        levels = set_levels.get(matrix_set, args.max_zoom + 1)
-        max_zoom = min(max(levels - 1, 0), args.max_zoom)
-        url = build_tile_url(args.base_url, l["id"], matrix_set, fmt)
+        setinfo = sets.get(matrix_set, {"prefix": matrix_set + ":", "levels": []})
+        # Zoom range: prefer this layer's advertised limits, else the set's full
+        # range, else 0..max_zoom. Cap the top at --max-zoom.
+        if matrix_set in l["limits"]:
+            lo, hi = l["limits"][matrix_set]
+        elif setinfo["levels"]:
+            lo, hi = setinfo["levels"][0], setinfo["levels"][-1]
+        else:
+            lo, hi = 0, args.max_zoom
+        min_zoom = max(lo, 0)
+        max_zoom = min(hi, args.max_zoom)
+        if max_zoom < min_zoom:
+            max_zoom = min_zoom
+        url = build_tile_url(
+            args.base_url, l["id"], matrix_set, setinfo["prefix"], l["style"], fmt
+        )
         xml = TEMPLATE.format(
             id=safe_filename(l["id"]),
             name=l["title"],
             url=url,
-            min_zoom=0,
+            min_zoom=min_zoom,
             max_zoom=max_zoom,
         )
         path = os.path.join(args.outdir, safe_filename(l["id"]) + ".xml")
         with open(path, "w", encoding="utf-8") as f:
             f.write(xml)
         written += 1
-        log(f"  wrote {path}  [{matrix_set}, {fmt}, z0-{max_zoom}]")
+        log(f"  wrote {path}  [{matrix_set}, {fmt}, z{min_zoom}-{max_zoom}]")
 
     log(f"\nDone: {written} map file(s) in {args.outdir}/")
     if wanted:
